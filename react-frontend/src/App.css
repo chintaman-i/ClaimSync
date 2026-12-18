@@ -1,0 +1,63 @@
+/* ClaimSync base layout overrides */
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+}
+
+.main,
+.content,
+.page-content {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  width: 100%;
+  padding: 24px 28px;
+  box-sizing: border-box;
+}
+
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  text-align: left;
+  gap: 16px;
+}
+
+.page-head > div {
+  text-align: left;
+}
+
+.grid.stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.grid.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.bar-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  height: 220px;
+  padding-top: 16px;
+}
+
+.bar-chart .bar {
+  flex: 1;
+  min-height: 8px;
+  border-radius: 6px 6px 0 0;
+}
+
+@media (max-width: 1024px) {
+  .grid.stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid.two-col {
+    grid-template-columns: 1fr;
+  }
+}
