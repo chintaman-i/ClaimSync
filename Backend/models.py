@@ -1,8 +1,8 @@
 """
-SQLAlchemy 2.x ORM models for ClaimSync (PostgreSQL 19 — 15 Core Tables).
+SQLAlchemy 2.x ORM models for ClaimSync (PostgreSQL 19 — 17 Core Tables).
 
 Tables:
- 1. roles                            - Canonical role lookup (ADMIN, CLAIMS_OFFICER, VERIFIER, CLAIMANT)
+ 1. roles                            - Canonical role lookup (SUPER_ADMIN, ADMIN, CLAIMS_OFFICER, VERIFIER, CLAIMANT)
  2. users                            - Firebase-synced accounts (NO password columns)
  3. policyholders                    - Insured individuals (decoupled from login accounts)
  4. policies                         - Life insurance policies owned by policyholders
@@ -10,13 +10,15 @@ Tables:
  6. claim_types                      - Claim category lookup (DEATH, MATURITY, CRITICAL_ILLNESS, ...)
  7. document_types                   - Document category lookup with expected fields (JSONB)
  8. claim_type_document_requirements - Required/optional documents per claim type
- 9. claims                           - Claims with DRAFT support & DB-enforced human decisions
+ 9. claims                           - Claims with DRAFT support, verifier assignment, recommendations & DB-enforced human decisions
 10. documents                        - Uploaded files, hashes, duplicate & suspicious flags
 11. ocr_results                      - Normalized OCR run history (single is_latest via partial unique index)
 12. extracted_fields                 - Normalized extracted key/value fields per OCR run
 13. document_analysis                - Classification, duplicate & suspicious summary per document
-14. verification_results             - Rule-based verification checks (decision-support only)
+14. verification_results             - Rule-based verification checks & human review metadata (decision-support only)
 15. claim_status_history             - Audit trail of claim status transitions & review notes
+16. audit_logs                       - Append-only system, RBAC, and security audit trail
+17. system_settings                  - Persistent SYSTEM and OPERATIONAL configuration settings
 
 Key Integrity Guarantees:
 - Composite FKs prevent cross-policy, cross-policyholder, cross-document, and cross-claim mismatches.
@@ -82,7 +84,7 @@ def _confidence_check(column_name: str, constraint_name: str) -> CheckConstraint
 # 1. roles
 # ---------------------------------------------------------------------------
 class Role(Base):
-    """Canonical RBAC roles (seeded with ADMIN, CLAIMS_OFFICER, VERIFIER, CLAIMANT)."""
+    """Canonical RBAC roles (seeded with SUPER_ADMIN, ADMIN, CLAIMS_OFFICER, VERIFIER, CLAIMANT)."""
 
     __tablename__ = "roles"
     __table_args__ = (
@@ -154,8 +156,19 @@ class User(Base):
     assigned_claims: Mapped[list["Claim"]] = relationship(
         "Claim", back_populates="assigned_officer", foreign_keys="Claim.assigned_officer_id"
     )
+    assigned_verifications: Mapped[list["Claim"]] = relationship(
+        "Claim", back_populates="assigned_verifier", foreign_keys="Claim.assigned_verifier_id"
+    )
+    recommended_claims: Mapped[list["Claim"]] = relationship(
+        "Claim", back_populates="recommended_by_user", foreign_keys="Claim.recommended_by_user_id"
+    )
     decided_claims: Mapped[list["Claim"]] = relationship(
         "Claim", back_populates="decided_by_user", foreign_keys="Claim.decided_by_user_id"
+    )
+    reviewed_verification_results: Mapped[list["VerificationResult"]] = relationship(
+        "VerificationResult",
+        back_populates="reviewed_by_user",
+        foreign_keys="VerificationResult.reviewed_by_user_id",
     )
     uploaded_documents: Mapped[list["Document"]] = relationship(
         "Document", back_populates="uploaded_by", foreign_keys="Document.uploaded_by_user_id"
@@ -164,6 +177,14 @@ class User(Base):
         "ClaimStatusHistory",
         back_populates="changed_by",
         foreign_keys="ClaimStatusHistory.changed_by_user_id",
+    )
+    audit_logs: Mapped[list["AuditLog"]] = relationship(
+        "AuditLog", back_populates="actor", foreign_keys="AuditLog.actor_user_id"
+    )
+    updated_settings: Mapped[list["SystemSetting"]] = relationship(
+        "SystemSetting",
+        back_populates="updated_by",
+        foreign_keys="SystemSetting.updated_by_user_id",
     )
 
     @property
@@ -503,10 +524,17 @@ class Claim(Base):
             "(decided_by_user_id IS NOT NULL AND decided_at IS NOT NULL)",
             name="ck_claims_human_decision_required",
         ),
+        CheckConstraint(
+            "recommended_action IS NULL OR recommended_action IN ("
+            "'APPROVE', 'REJECT', 'REQUEST_DOCUMENTS', 'ESCALATE'"
+            ")",
+            name="ck_claims_recommended_action",
+        ),
         Index("ix_claims_policy_id", "policy_id"),
         Index("ix_claims_claimant_status", "claimant_user_id", "status"),
         Index("ix_claims_status", "status"),
         Index("ix_claims_assigned_officer", "assigned_officer_id"),
+        Index("ix_claims_assigned_verifier", "assigned_verifier_id"),
     )
 
     id: Mapped[int] = _identity_pk()
@@ -521,6 +549,9 @@ class Claim(Base):
         Integer, ForeignKey("claim_types.id", ondelete="RESTRICT"), nullable=False
     )
     assigned_officer_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assigned_verifier_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
@@ -538,6 +569,14 @@ class Claim(Base):
     has_suspicious_flags: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     admin_remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Officer recommendation fields (decision-support only; never finalize claim status)
+    recommended_action: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    recommended_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    recommended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recommendation_remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     decided_by_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -583,6 +622,12 @@ class Claim(Base):
     claim_type: Mapped["ClaimType"] = relationship("ClaimType", back_populates="claims")
     assigned_officer: Mapped["User | None"] = relationship(
         "User", back_populates="assigned_claims", foreign_keys=[assigned_officer_id]
+    )
+    assigned_verifier: Mapped["User | None"] = relationship(
+        "User", back_populates="assigned_verifications", foreign_keys=[assigned_verifier_id]
+    )
+    recommended_by_user: Mapped["User | None"] = relationship(
+        "User", back_populates="recommended_claims", foreign_keys=[recommended_by_user_id]
     )
     decided_by_user: Mapped["User | None"] = relationship(
         "User", back_populates="decided_claims", foreign_keys=[decided_by_user_id]
@@ -931,6 +976,7 @@ class VerificationResult(Base):
         ),
         Index("ix_verification_claim_status", "claim_id", "verification_status"),
         Index("ix_verification_document_id", "document_id"),
+        Index("ix_verification_reviewed_by", "reviewed_by_user_id"),
     )
 
     id: Mapped[int] = _identity_pk()
@@ -956,6 +1002,11 @@ class VerificationResult(Base):
     severity: Mapped[str] = mapped_column(String(20), nullable=False, default="INFO")
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_human_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewer_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     checked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
@@ -971,6 +1022,11 @@ class VerificationResult(Base):
         back_populates="verification_results",
         foreign_keys=[document_id, claim_id],
         overlaps="claim,verification_results",
+    )
+    reviewed_by_user: Mapped["User | None"] = relationship(
+        "User",
+        back_populates="reviewed_verification_results",
+        foreign_keys=[reviewed_by_user_id],
     )
 
 
@@ -1008,4 +1064,88 @@ class ClaimStatusHistory(Base):
     claim: Mapped["Claim"] = relationship("Claim", back_populates="status_history")
     changed_by: Mapped["User | None"] = relationship(
         "User", back_populates="status_history_entries", foreign_keys=[changed_by_user_id]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 16. audit_logs
+# ---------------------------------------------------------------------------
+class AuditLog(Base):
+    """
+    Append-only system, RBAC, and security audit trail.
+
+    Records actor identity, role snapshot, event type, target resource, structured
+    non-secret metadata (JSONB), IP address, and timestamp.
+    Never store passwords, Firebase ID tokens, API keys, or service-account secrets.
+    Application DB permissions should grant INSERT and SELECT only (no UPDATE/DELETE).
+    """
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_actor_created", "actor_user_id", "created_at"),
+        Index("ix_audit_logs_event_created", "event_type", "created_at"),
+        Index("ix_audit_logs_target", "target_type", "target_id"),
+        Index("ix_audit_logs_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = _identity_pk()
+    actor_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_role: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(60), nullable=False)
+    target_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Python attr is event_metadata because 'metadata' is reserved by Declarative Base.
+    event_metadata: Mapped[dict[str, Any] | None] = mapped_column(
+        "metadata", JSONB, nullable=True
+    )
+    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
+    )
+
+    # Relationships
+    actor: Mapped["User | None"] = relationship(
+        "User", back_populates="audit_logs", foreign_keys=[actor_user_id]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 17. system_settings
+# ---------------------------------------------------------------------------
+class SystemSetting(Base):
+    """
+    Persistent key/value configuration scoped to SYSTEM or OPERATIONAL.
+
+    - SYSTEM      : System-level configuration managed exclusively by SUPER_ADMIN.
+    - OPERATIONAL : Operational preferences managed by ADMIN and SUPER_ADMIN.
+    """
+
+    __tablename__ = "system_settings"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('SYSTEM', 'OPERATIONAL')",
+            name="ck_system_settings_scope",
+        ),
+        Index("ix_system_settings_scope", "scope"),
+    )
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, default="OPERATIONAL")
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+        server_default=func.now(),
+    )
+
+    # Relationships
+    updated_by: Mapped["User | None"] = relationship(
+        "User", back_populates="updated_settings", foreign_keys=[updated_by_user_id]
     )

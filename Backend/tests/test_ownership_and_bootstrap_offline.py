@@ -8,6 +8,7 @@ No live PostgreSQL connection is opened; all tests use an in-memory FakeDB.
 from __future__ import annotations
 
 import sys
+import threading
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +22,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from models import (  # noqa: E402
+    AuditLog,
     Claim,
     ClaimType,
     ClaimTypeDocumentRequirement,
@@ -33,6 +35,10 @@ from models import (  # noqa: E402
     utc_now,
 )
 from scripts.bootstrap_admin import BootstrapAdminError, promote_user_to_admin  # noqa: E402
+from scripts.bootstrap_super_admin import (  # noqa: E402
+    BootstrapSuperAdminError,
+    promote_user_to_super_admin,
+)
 from scripts.seed_lookups import seed_lookups  # noqa: E402
 from services.firebase_auth import (  # noqa: E402
     ensure_claim_access,
@@ -41,21 +47,42 @@ from services.firebase_auth import (  # noqa: E402
 
 
 class SimpleQuery:
-    def __init__(self, rows: list[Any]):
+    def __init__(self, rows: list[Any], db: "InMemoryDB | None" = None, model: type[Any] | None = None):
         self._rows = list(rows)
+        self._db = db
+        self._model = model
+        self._for_update = False
 
     def options(self, *_args: Any) -> "SimpleQuery":
+        return self
+
+    def with_for_update(self) -> "SimpleQuery":
+        self._for_update = True
+        if self._db is not None and self._model is not None:
+            self._db._record_event(f"for_update:{self._model.__name__}")
+            self._db._acquire_row_lock(self._model)
         return self
 
     def filter(self, *criteria: Any) -> "SimpleQuery":
         rows = self._rows
         for criterion in criteria:
-            col_name = criterion.left.name
-            expected = criterion.right.value
-            rows = [r for r in rows if getattr(r, col_name) == expected]
-        return SimpleQuery(rows)
+            left_str = str(criterion.left)
+            if "lower(" in left_str:
+                # Handle func.lower(User.email) == clean_email
+                inner_col = list(criterion.left.clauses)[0].name
+                expected = str(criterion.right.value).lower()
+                rows = [r for r in rows if str(getattr(r, inner_col) or "").lower() == expected]
+            else:
+                col_name = criterion.left.name
+                expected = criterion.right.value
+                rows = [r for r in rows if getattr(r, col_name) == expected]
+        next_q = SimpleQuery(rows, db=self._db, model=self._model)
+        next_q._for_update = self._for_update
+        return next_q
 
     def first(self) -> Any:
+        if self._db is not None and self._model is not None:
+            self._db._record_event(f"query:{self._model.__name__}")
         return self._rows[0] if self._rows else None
 
     def all(self) -> list[Any]:
@@ -65,7 +92,7 @@ class SimpleQuery:
 class InMemoryDB:
     """In-memory DB double supporting all models exercised in these unit tests."""
 
-    def __init__(self):
+    def __init__(self, *, fail_on_commit: bool = False):
         self._tables: dict[type[Any], list[Any]] = {
             Role: [],
             User: [],
@@ -76,11 +103,32 @@ class InMemoryDB:
             ClaimType: [],
             DocumentType: [],
             ClaimTypeDocumentRequirement: [],
+            AuditLog: [],
         }
         self._next_ids: dict[type[Any], int] = {m: 1 for m in self._tables}
+        self.fail_on_commit = fail_on_commit
+        self.commit_count = 0
+        self.rollback_count = 0
+        self.events: list[str] = []
+        self._pending_adds: list[tuple[type[Any], Any]] = []
+        self._row_lock = threading.Lock()
+        self._thread_local = threading.local()
+
+    def _record_event(self, name: str) -> None:
+        self.events.append(name)
+
+    def _acquire_row_lock(self, model: type[Any]) -> None:
+        if model is Role and not getattr(self._thread_local, "holds_role_lock", False):
+            self._row_lock.acquire()
+            self._thread_local.holds_role_lock = True
+
+    def _release_row_lock(self) -> None:
+        if getattr(self._thread_local, "holds_role_lock", False):
+            self._thread_local.holds_role_lock = False
+            self._row_lock.release()
 
     def query(self, model: type[Any]) -> SimpleQuery:
-        return SimpleQuery(self._tables[model])
+        return SimpleQuery(self._tables[model], db=self, model=model)
 
     def add(self, obj: Any) -> None:
         model = type(obj)
@@ -88,12 +136,27 @@ class InMemoryDB:
             obj.id = self._next_ids[model]
             self._next_ids[model] += 1
         self._tables[model].append(obj)
+        self._pending_adds.append((model, obj))
 
     def flush(self) -> None:
         return None
 
     def commit(self) -> None:
-        return None
+        try:
+            if self.fail_on_commit:
+                raise RuntimeError("Simulated DB commit failure")
+            self.commit_count += 1
+            self._pending_adds.clear()
+        finally:
+            self._release_row_lock()
+
+    def rollback(self) -> None:
+        self.rollback_count += 1
+        for model, obj in reversed(self._pending_adds):
+            if obj in self._tables[model]:
+                self._tables[model].remove(obj)
+        self._pending_adds.clear()
+        self._release_row_lock()
 
     def refresh(self, _obj: Any) -> None:
         return None
@@ -227,13 +290,45 @@ def test_seed_lookups_is_idempotent():
     db = InMemoryDB()
     first = seed_lookups(db)
     assert first == {
-        "roles": 4,
+        "roles": 5,
         "claim_types": 3,
         "document_types": 6,
         "claim_type_document_requirements": 15,
     }
+    role_codes = {r.role_code for r in db.query(Role).all()}
+    assert role_codes == {
+        "SUPER_ADMIN",
+        "ADMIN",
+        "CLAIMS_OFFICER",
+        "VERIFIER",
+        "CLAIMANT",
+    }
     second = seed_lookups(db)
     assert all(count == 0 for count in second.values())
+    assert len(db.query(Role).all()) == 5
+
+
+def test_seed_lookups_adds_super_admin_without_changing_existing_role_ids():
+    db = InMemoryDB()
+    # Simulate pre-Phase-1 live roles table (IDs 1..4)
+    db.add(Role(id=1, role_code="ADMIN", role_name="Admin"))
+    db.add(Role(id=2, role_code="CLAIMS_OFFICER", role_name="Claims Officer"))
+    db.add(Role(id=3, role_code="VERIFIER", role_name="Verifier"))
+    db.add(Role(id=4, role_code="CLAIMANT", role_name="Claimant"))
+    db._next_ids[Role] = 5
+
+    result = seed_lookups(db)
+    assert result["roles"] == 1
+    by_code = {r.role_code: r.id for r in db.query(Role).all()}
+    assert by_code == {
+        "ADMIN": 1,
+        "CLAIMS_OFFICER": 2,
+        "VERIFIER": 3,
+        "CLAIMANT": 4,
+        "SUPER_ADMIN": 5,
+    }
+    second = seed_lookups(db)
+    assert second["roles"] == 0
 
 
 def test_policyholder_and_nominee_submission_ownership():
@@ -366,3 +461,234 @@ def test_bootstrap_admin_fails_without_seeded_roles():
     db = InMemoryDB()
     with pytest.raises(BootstrapAdminError, match="ADMIN"):
         promote_user_to_admin(db, email="one@example.com", confirm=True)
+
+
+def test_bootstrap_super_admin_safety_rules():
+    db = InMemoryDB()
+    seed_lookups(db)
+    claimant_role = db.query(Role).filter(Role.role_code == "CLAIMANT").first()
+    now = utc_now()
+
+    u1 = User(
+        firebase_uid="uid-sa-1",
+        email="owner1@example.com",
+        first_name="Owner",
+        last_name="One",
+        full_name="Owner One",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    u2 = User(
+        firebase_uid="uid-sa-2",
+        email="owner2@example.com",
+        first_name="Owner",
+        last_name="Two",
+        full_name="Owner Two",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    u_inactive = User(
+        firebase_uid="uid-sa-inactive",
+        email="inactive@example.com",
+        first_name="Off",
+        last_name="Line",
+        full_name="Off Line",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=False,
+        created_at=now,
+        updated_at=now,
+    )
+    for u in (u1, u2, u_inactive):
+        db.add(u)
+    db.commit()
+
+    with pytest.raises(BootstrapSuperAdminError, match="Explicit confirmation"):
+        promote_user_to_super_admin(db, email="owner1@example.com", confirm=False)
+
+    with pytest.raises(BootstrapSuperAdminError, match="not found"):
+        promote_user_to_super_admin(db, email="ghost@example.com", confirm=True)
+
+    with pytest.raises(BootstrapSuperAdminError, match="inactive"):
+        promote_user_to_super_admin(db, email="inactive@example.com", confirm=True)
+
+    # Clear previous events to verify lock ordering on actual promotion
+    db.events.clear()
+    # Case-insensitive email lookup succeeds
+    promoted = promote_user_to_super_admin(db, email="OWNER1@EXAMPLE.COM", confirm=True)
+    assert promoted.role_code == "SUPER_ADMIN"
+    assert db.events[0] == "for_update:Role"
+    assert db.events.index("for_update:Role") < db.events.index("query:User")
+
+    logs = db.query(AuditLog).all()
+    assert len(logs) == 1
+    assert logs[0].event_type == "SUPER_ADMIN_BOOTSTRAPPED"
+    assert logs[0].actor_role == "CLI_BOOTSTRAP"
+    assert logs[0].target_id == str(u1.id)
+    assert logs[0].event_metadata["previous_role_code"] == "CLAIMANT"
+    assert logs[0].event_metadata["new_role_code"] == "SUPER_ADMIN"
+    assert "password" not in (logs[0].event_metadata or {})
+    assert "token" not in (logs[0].event_metadata or {})
+
+    # Re-promoting an already-SUPER_ADMIN user is safe and writes NO duplicate audit row
+    commits_before = db.commit_count
+    rollbacks_before = db.rollback_count
+    again = promote_user_to_super_admin(db, email="owner1@example.com", confirm=True)
+    assert again.id == u1.id
+    assert again.role_code == "SUPER_ADMIN"
+    assert db.commit_count == commits_before
+    assert db.rollback_count == rollbacks_before + 1
+    assert len(db.query(AuditLog).all()) == 1
+
+    # Refuses second SUPER_ADMIN without --allow-additional
+    with pytest.raises(BootstrapSuperAdminError, match="already exists"):
+        promote_user_to_super_admin(db, email="owner2@example.com", confirm=True)
+
+    # Firebase UID lookup remains exact (case-sensitive)
+    with pytest.raises(BootstrapSuperAdminError, match="not found"):
+        promote_user_to_super_admin(
+            db, firebase_uid="UID-SA-2", confirm=True, allow_additional=True
+        )
+
+    promoted_two = promote_user_to_super_admin(
+        db, firebase_uid="uid-sa-2", confirm=True, allow_additional=True
+    )
+    assert promoted_two.role_code == "SUPER_ADMIN"
+    assert len(db.query(AuditLog).all()) == 2
+
+
+@pytest.mark.parametrize("bad_uid", [None, "", "   "])
+def test_bootstrap_super_admin_rejects_missing_or_blank_firebase_uid(bad_uid: str | None):
+    db = InMemoryDB()
+    seed_lookups(db)
+    claimant_role = db.query(Role).filter(Role.role_code == "CLAIMANT").first()
+    now = utc_now()
+    u = User(
+        firebase_uid=bad_uid,  # type: ignore[arg-type]
+        email="nouid@example.com",
+        first_name="No",
+        last_name="Uid",
+        full_name="No Uid",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(u)
+    db.commit()
+
+    with pytest.raises(BootstrapSuperAdminError, match="Firebase UID"):
+        promote_user_to_super_admin(db, email="nouid@example.com", confirm=True)
+    assert u.role_code == "CLAIMANT"
+    assert db.query(AuditLog).all() == []
+    assert db.rollback_count >= 1
+
+
+def test_bootstrap_super_admin_rolls_back_on_commit_failure():
+    db = InMemoryDB(fail_on_commit=False)
+    seed_lookups(db)
+    claimant_role = db.query(Role).filter(Role.role_code == "CLAIMANT").first()
+    now = utc_now()
+    u = User(
+        firebase_uid="uid-rollback",
+        email="rollback@example.com",
+        first_name="Roll",
+        last_name="Back",
+        full_name="Roll Back",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(u)
+    db.commit()
+
+    db.fail_on_commit = True
+    with pytest.raises(BootstrapSuperAdminError, match="rolled back"):
+        promote_user_to_super_admin(db, email="rollback@example.com", confirm=True)
+
+    # Role must remain CLAIMANT and NO orphan audit log may exist
+    assert u.role_id == claimant_role.id
+    assert u.role_code == "CLAIMANT"
+    assert db.query(AuditLog).all() == []
+    assert db.rollback_count >= 1
+
+
+def test_bootstrap_super_admin_concurrent_attempts_only_one_succeeds():
+    db = InMemoryDB()
+    seed_lookups(db)
+    claimant_role = db.query(Role).filter(Role.role_code == "CLAIMANT").first()
+    now = utc_now()
+
+    u1 = User(
+        firebase_uid="uid-race-1",
+        email="race1@example.com",
+        first_name="Race",
+        last_name="One",
+        full_name="Race One",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    u2 = User(
+        firebase_uid="uid-race-2",
+        email="race2@example.com",
+        first_name="Race",
+        last_name="Two",
+        full_name="Race Two",
+        role_id=claimant_role.id,
+        role=claimant_role,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(u1)
+    db.add(u2)
+    db.commit()
+
+    barrier = threading.Barrier(2)
+    outcomes: list[tuple[str, str]] = []
+    outcomes_lock = threading.Lock()
+
+    def _worker(target_email: str) -> None:
+        barrier.wait()
+        try:
+            promote_user_to_super_admin(db, email=target_email, confirm=True)
+            with outcomes_lock:
+                outcomes.append(("ok", target_email))
+        except BootstrapSuperAdminError as exc:
+            with outcomes_lock:
+                outcomes.append(("err", str(exc)))
+
+    t1 = threading.Thread(target=_worker, args=("race1@example.com",))
+    t2 = threading.Thread(target=_worker, args=("race2@example.com",))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    successes = [o for o in outcomes if o[0] == "ok"]
+    failures = [o for o in outcomes if o[0] == "err"]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert "already exists" in failures[0][1]
+
+    super_admins = [u for u in db.query(User).all() if u.role_code == "SUPER_ADMIN"]
+    assert len(super_admins) == 1
+    assert len(db.query(AuditLog).all()) == 1
+
+
+def test_bootstrap_super_admin_fails_without_seeded_roles():
+    db = InMemoryDB()
+    with pytest.raises(BootstrapSuperAdminError, match="SUPER_ADMIN"):
+        promote_user_to_super_admin(db, email="owner1@example.com", confirm=True)

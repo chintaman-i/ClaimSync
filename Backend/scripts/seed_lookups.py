@@ -2,7 +2,7 @@
 Idempotent seed script for ClaimSync static lookup tables.
 
 Seeds:
-1. roles                            (ADMIN, CLAIMS_OFFICER, VERIFIER, CLAIMANT)
+1. roles                            (SUPER_ADMIN, ADMIN, CLAIMS_OFFICER, VERIFIER, CLAIMANT)
 2. claim_types                      (DEATH, MATURITY, CRITICAL_ILLNESS)
 3. document_types                   (DEATH_CERTIFICATE, POLICY_DOCUMENT, ID_PROOF,
                                      CLAIM_FORM, BANK_PROOF, MEDICAL_RECORD)
@@ -37,9 +37,14 @@ from models import (  # noqa: E402
 
 ROLE_SEEDS: list[dict[str, str]] = [
     {
+        "role_code": "SUPER_ADMIN",
+        "role_name": "Super Admin",
+        "description": "Full system-level administration, ADMIN account management, and system configuration.",
+    },
+    {
         "role_code": "ADMIN",
         "role_name": "Admin",
-        "description": "Full system administration, staff role assignment, and final oversight.",
+        "description": "Operational administration, employee and claimant management, master data, and final claim decisions.",
     },
     {
         "role_code": "CLAIMS_OFFICER",
