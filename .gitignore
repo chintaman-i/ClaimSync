@@ -1,0 +1,111 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*credentials*.json
+*.pem
+*.key
+
+# Virtual environments and dependencies
+venv/
+.venv/
+env/
+node_modules/
+
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local databases and logs
+*.db
+*.sqlite3
+*.log
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+
+```gitignore
+# ==========================================
+# Environment variables and secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*credentials*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ==========================================
+# Virtual environments and dependencies
+# ==========================================
+venv/
+.venv/
+env/
+node_modules/
+
+# ==========================================
+# Python cache and build artifacts
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# Frontend build artifacts
+# ==========================================
+dist/
+build/
+.vite/
+
+# ==========================================
+# Local databases and backups
+# ==========================================
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+*.bak
+*.sql.gz
+
+# ==========================================
+# Logs and temporary files
+# ==========================================
+*.log
+*.tmp
+*.temp
+
+# ==========================================
+# IDE / OS files
+# ==========================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ==========================================
+# Testing and coverage
+# ==========================================
+.nyc_output/
+```
+

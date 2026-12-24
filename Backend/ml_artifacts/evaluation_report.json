@@ -1,0 +1,120 @@
+{
+  "model_name": "Scikit-learn TF-IDF + LogisticRegression",
+  "method_code": "sklearn_tfidf_logreg",
+  "dataset_note": "Curated synthetic labelled corpus (academic demo only, not real customer records). Metrics reflect an actual stratified train/test split.",
+  "trained_at": "2026-12-18T19:22:57.617727+00:00",
+  "total_samples": 72,
+  "train_samples": 54,
+  "test_samples": 18,
+  "random_state": 42,
+  "labels": [
+    "ID_PROOF",
+    "POLICY_DOCUMENT",
+    "CLAIM_FORM",
+    "DEATH_CERTIFICATE",
+    "MEDICAL_RECORD",
+    "NOMINEE_DOCUMENT"
+  ],
+  "accuracy": 1.0,
+  "macro_precision": 1.0,
+  "macro_recall": 1.0,
+  "macro_f1": 1.0,
+  "weighted_precision": 1.0,
+  "weighted_recall": 1.0,
+  "weighted_f1": 1.0,
+  "per_class": [
+    {
+      "label": "ID_PROOF",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 3
+    },
+    {
+      "label": "POLICY_DOCUMENT",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 3
+    },
+    {
+      "label": "CLAIM_FORM",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 3
+    },
+    {
+      "label": "DEATH_CERTIFICATE",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 3
+    },
+    {
+      "label": "MEDICAL_RECORD",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 3
+    },
+    {
+      "label": "NOMINEE_DOCUMENT",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 3
+    }
+  ],
+  "confusion_matrix": [
+    [
+      3,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      3,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      3,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      3,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      3,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      3
+    ]
+  ],
+  "model_path": "ml_artifacts/doc_classifier.joblib"
+}

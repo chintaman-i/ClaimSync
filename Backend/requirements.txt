@@ -1,0 +1,32 @@
+# Core Web Framework
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.10.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.18
+
+# Database (PostgreSQL 19 + SQLAlchemy + psycopg v3)
+sqlalchemy>=2.0.36
+psycopg[binary]>=3.2.0
+
+# Firebase Admin SDK (token verification only; no credentials committed)
+firebase-admin>=6.6.0
+
+# OCR, Image Preprocessing & PDF Handling
+pytesseract>=0.3.13
+opencv-python-headless>=4.10.0
+pillow>=11.0.0
+pdf2image>=1.17.0
+
+# Data & Fuzzy Text Matching
+numpy>=2.1.0
+pandas>=2.2.3
+rapidfuzz>=3.10.0
+
+# Testing & HTTP Client
+pytest>=8.3.0
+httpx>=0.28.0
+
+# Machine Learning (Scikit-learn TF-IDF + LogisticRegression classifier)
+scikit-learn>=1.6.0
+joblib>=1.4.0

@@ -1,0 +1,33 @@
+ClaimSync Demo Documents — Missing Documents & Testing Guide
+============================================================
+
+Target Demo Policy : LIC-DEMO-2026-001 (Whole Life Plan, Sum Assured: 1000000)
+Insured            : Rajeshwar Rao Deshmukh
+Nominee / Claimant : Ananya Deshmukh (linked to smith@gmail.com)
+Claim Type         : DEATH (Death Claim)
+Incident Date      : 2026-08-14 (Pune, Maharashtra)
+
+Mandatory Documents Required for DEATH Claim (5 total):
+  1. DEATH_CERTIFICATE -> PROVIDED (demo_death_certificate.png)
+  2. POLICY_DOCUMENT   -> PROVIDED (demo_policy_document.pdf, 2 pages)
+  3. CLAIM_FORM        -> PROVIDED (demo_claim_form.png)
+  4. ID_PROOF          -> INTENTIONALLY MISSING
+  5. BANK_PROOF        -> INTENTIONALLY MISSING
+
+Optional Document:
+  6. MEDICAL_RECORD    -> INTENTIONALLY OMITTED (optional)
+
+Expected Completeness After Uploading the 3 Matching Documents:
+  - 3 of 5 mandatory uploaded = 60% completeness score
+  - Missing flags raised for: Identity Proof, Bank Proof
+
+Extra Testing Files Included:
+  - demo_death_certificate_duplicate.png
+      Exact SHA-256 duplicate of demo_death_certificate.png.
+      Accepted (not blocked) and flagged is_duplicate=True for human review.
+  - demo_death_certificate_mismatched.png
+      Deliberately conflicting policy number (LIC-DEMO-9999-WRONG),
+      name (Ramesh Kumar Example), and date (2025-01-01) to demonstrate
+      MISMATCH verification alerts.
+
+Reminder: All files are SYNTHETIC DEMO — NOT A VALID LEGAL DOCUMENT.
